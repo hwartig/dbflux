@@ -8,7 +8,6 @@ use dbflux_core::{DbConfig, DbError};
 
 pub(crate) const DEFAULT_WORKGROUP: &str = "primary";
 pub(crate) const DEFAULT_CATALOG: &str = "AwsDataCatalog";
-pub(crate) const DEFAULT_DATABASE: &str = "default";
 
 /// Validated settings of an Athena connection, resolved from
 /// `DbConfig::Athena`. Holds no secret.
@@ -104,11 +103,28 @@ pub(crate) fn profile_config(config: &DbConfig) -> Result<AthenaProfileConfig, D
 /// Builds an Athena client from exactly one credential source: an AWS
 /// profile/SSO session or static access keys, which `profile_config`
 /// guarantees are never both set. With neither, the default credential chain
-/// applies.
+/// applies. Static keys without their secret are refused, so the default
+/// chain never stands in for the configured identity.
 pub(crate) fn build_client(
     config: &AthenaProfileConfig,
     secret_access_key: Option<&SecretString>,
-) -> Client {
+) -> Result<Client, DbError> {
+    let static_credentials = match (&config.access_key_id, secret_access_key) {
+        (Some(access_key_id), Some(secret_access_key)) => Some(Credentials::new(
+            access_key_id,
+            secret_access_key.expose_secret(),
+            None,
+            None,
+            "dbflux-athena-static",
+        )),
+        (Some(_), None) => {
+            return Err(DbError::InvalidProfile(
+                "Secret Access Key is required when Access Key ID is set".to_string(),
+            ));
+        }
+        (None, _) => None,
+    };
+
     let mut loader =
         aws_config::defaults(BehaviorVersion::latest()).region(Region::new(config.region.clone()));
 
@@ -124,19 +140,11 @@ pub(crate) fn build_client(
     let sdk_config = runtime().block_on(loader.load());
     let mut builder = AthenaConfigBuilder::from(&sdk_config);
 
-    if let (Some(access_key_id), Some(secret_access_key)) =
-        (&config.access_key_id, secret_access_key)
-    {
-        builder = builder.credentials_provider(Credentials::new(
-            access_key_id,
-            secret_access_key.expose_secret(),
-            None,
-            None,
-            "dbflux-athena-static",
-        ));
+    if let Some(credentials) = static_credentials {
+        builder = builder.credentials_provider(credentials);
     }
 
-    Client::from_conf(builder.build())
+    Ok(Client::from_conf(builder.build()))
 }
 
 /// Tokio runtime for the driver's SDK calls: `Connection` methods are
@@ -152,7 +160,7 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_CATALOG, DEFAULT_WORKGROUP, profile_config};
+    use super::{DEFAULT_CATALOG, DEFAULT_WORKGROUP, build_client, profile_config};
     use dbflux_core::{DbConfig, DbError};
 
     fn config(output_location: Option<&str>) -> DbConfig {
@@ -207,6 +215,28 @@ mod tests {
                 assert!(message.contains("Access Key ID"));
             }
             other => panic!("expected InvalidProfile, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn static_keys_without_their_secret_are_refused() {
+        let config = profile_config(&DbConfig::Athena {
+            region: "us-east-1".to_string(),
+            profile: None,
+            access_key_id: Some("AKIAEXAMPLE".to_string()),
+            workgroup: "primary".to_string(),
+            catalog: "AwsDataCatalog".to_string(),
+            database: None,
+            output_location: None,
+        })
+        .expect("valid config");
+
+        match build_client(&config, None) {
+            Err(DbError::InvalidProfile(message)) => {
+                assert!(message.contains("Secret Access Key"), "{message}");
+            }
+            Ok(_) => panic!("expected InvalidProfile, got a client"),
+            Err(other) => panic!("expected InvalidProfile, got {other:?}"),
         }
     }
 

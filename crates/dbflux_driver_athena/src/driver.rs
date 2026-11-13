@@ -16,7 +16,7 @@ use crate::client::{
     DEFAULT_CATALOG, DEFAULT_WORKGROUP, build_client, ensure_output_location,
     ensure_single_credential_source, profile_config,
 };
-use crate::connection::{AthenaConnection, probe_workgroup};
+use crate::connection::{AthenaConnection, probe_connection};
 use crate::dialect::ATHENA_DIALECT;
 
 pub static ATHENA_METADATA: LazyLock<DriverMetadata> = LazyLock::new(|| DriverMetadata {
@@ -269,17 +269,17 @@ impl DbDriver for AthenaDriver {
         _ssh_secret: Option<&SecretString>,
     ) -> Result<Box<dyn Connection>, DbError> {
         let config = profile_config(&profile.config)?;
-        let client = build_client(&config, password);
-        probe_workgroup(&client, &config)?;
+        let client = build_client(&config, password)?;
+        probe_connection(&client, &config)?;
 
         Ok(Box::new(AthenaConnection::new(client, config)))
     }
 
     fn test_connection(&self, profile: &ConnectionProfile) -> Result<(), DbError> {
         let config = profile_config(&profile.config)?;
-        let client = build_client(&config, None);
+        let client = build_client(&config, None)?;
 
-        probe_workgroup(&client, &config)
+        probe_connection(&client, &config)
     }
 }
 

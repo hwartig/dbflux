@@ -25,7 +25,7 @@ const PARAMETER_HINTS: &[(&str, &str)] = &[
 
 pub(crate) fn list_databases(
     executor: &AthenaExecutor,
-    current: &str,
+    current: Option<&str>,
 ) -> Result<Vec<DatabaseInfo>, DbError> {
     let config = executor.config();
     let mut databases = Vec::new();
@@ -46,7 +46,7 @@ pub(crate) fn list_databases(
 
         databases.extend(output.database_list().iter().map(|database| DatabaseInfo {
             name: database.name().to_string(),
-            is_current: database.name() == current,
+            is_current: current == Some(database.name()),
         }));
 
         next_token = output.next_token().map(str::to_string);

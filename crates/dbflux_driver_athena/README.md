@@ -22,7 +22,12 @@ the Athena API and browses the catalog without running queries.
 - **Row limit**: `QueryRequest::limit` stops result paging at the limit and
   marks the result truncated.
 - **Cancellation**: cancel calls `StopQueryExecution` for the running queries
-  of the connection.
+  of the connection. Disconnect stops them too. A query whose status polling
+  fails is stopped; throttled polls are retried first.
+- **Explain**: `EXPLAIN` of a query, or of a bounded read of a table.
+- **Connection check**: `GetWorkGroup`, or `ListDatabases` when the policy does
+  not allow `athena:GetWorkGroup`.
+- **MCP**: registered in the standalone MCP server.
 - **Dashboards and saved charts**: `CHART_AUTHORING` is declared.
 - **Visual query builder**: `SELECT` generation with Athena pagination syntax
   (`OFFSET` before `LIMIT`).
@@ -33,6 +38,9 @@ the Athena API and browses the catalog without running queries.
 ## Limitations
 
 - One statement per execution. No multi-statement scripts, no transactions.
+- Cancel stops every running query of the connection, not one query.
+- Static access keys need their secret key; without it the connection is
+  refused, and the default credential chain is not used in its place.
 - No data grid editing: `INSERT`, `UPDATE` and `DELETE` capabilities are not
   declared. Iceberg writes must be typed in the editor.
 - No database-enforced read-only execution. A request that requires it is

@@ -2,6 +2,7 @@
 //! `StartQueryExecution`, poll `GetQueryExecution`, page `GetQueryResults`.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,9 @@ use crate::types::{athena_type_to_column_kind, athena_value};
 const INITIAL_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const MAX_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
+/// Consecutive retriable poll failures tolerated before the wait gives up.
+const MAX_POLL_FAILURES: u32 = 5;
+
 /// Largest page `GetQueryResults` accepts.
 const RESULT_PAGE_SIZE: i32 = 1000;
 
@@ -29,6 +33,9 @@ const RESULT_PAGE_SIZE: i32 = 1000;
 #[derive(Clone, Default)]
 pub(crate) struct RunningQueries {
     ids: Arc<Mutex<HashSet<String>>>,
+    /// Counts cancel requests, so a query that was still starting when one
+    /// arrived can tell it was cancelled.
+    cancellations: Arc<AtomicU64>,
 }
 
 impl RunningQueries {
@@ -43,6 +50,14 @@ impl RunningQueries {
 
     pub(crate) fn snapshot(&self) -> Vec<String> {
         self.lock().iter().cloned().collect()
+    }
+
+    fn cancellations(&self) -> u64 {
+        self.cancellations.load(Ordering::SeqCst)
+    }
+
+    fn record_cancellation(&self) {
+        self.cancellations.fetch_add(1, Ordering::SeqCst);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
@@ -88,17 +103,23 @@ impl AthenaExecutor {
         &self.running
     }
 
-    /// Runs `sql` with `database` as the default for unqualified names, and
-    /// keeps at most `row_limit` rows.
+    /// Runs `sql` with `database` as the default for unqualified names (the
+    /// catalog's own default when `None`), and keeps at most `row_limit` rows.
     pub(crate) fn run(
         &self,
         sql: &str,
-        database: &str,
+        database: Option<&str>,
         row_limit: Option<u32>,
     ) -> Result<QueryResult, DbError> {
         let started = Instant::now();
+        let cancellations = self.running.cancellations();
         let query_execution_id = self.start(sql, database)?;
         let _running = self.running.track(&query_execution_id);
+
+        if self.running.cancellations() != cancellations {
+            self.stop(&query_execution_id);
+            return Err(DbError::Cancelled);
+        }
 
         let execution = self.wait(&query_execution_id)?;
         let has_header_row = matches!(execution.statement_type(), Some(StatementType::Dml));
@@ -111,10 +132,26 @@ impl AthenaExecutor {
         stop_queries(&self.client, &self.config, &self.running)
     }
 
-    fn start(&self, sql: &str, database: &str) -> Result<String, DbError> {
+    /// Stops one execution that this connection gives up on. A failure is
+    /// logged: the caller already reports why it gave up.
+    fn stop(&self, query_execution_id: &str) {
+        let stopped = runtime().block_on(
+            self.client
+                .stop_query_execution()
+                .query_execution_id(query_execution_id)
+                .send(),
+        );
+
+        if let Err(error) = stopped {
+            let error = ATHENA_ERROR_FORMATTER.format_service_error(&error, &self.config);
+            log::warn!("Athena failed to stop query {query_execution_id}: {error}");
+        }
+    }
+
+    fn start(&self, sql: &str, database: Option<&str>) -> Result<String, DbError> {
         let context = QueryExecutionContext::builder()
             .catalog(&self.config.catalog)
-            .database(database)
+            .set_database(database.map(str::to_string))
             .build();
 
         let mut request = self
@@ -143,22 +180,41 @@ impl AthenaExecutor {
     }
 
     /// Polls until the execution leaves `QUEUED`/`RUNNING`.
+    ///
+    /// A throttled or transient poll is retried. When the wait gives up, the
+    /// execution is stopped, so no query runs on without a caller.
     fn wait(&self, query_execution_id: &str) -> Result<QueryExecution, DbError> {
         let mut interval = INITIAL_POLL_INTERVAL;
+        let mut poll_failures = 0;
 
         loop {
-            let output = runtime()
-                .block_on(
-                    self.client
-                        .get_query_execution()
-                        .query_execution_id(query_execution_id)
-                        .send(),
-                )
-                .map_err(|error| {
-                    classify_query_error(
-                        ATHENA_ERROR_FORMATTER.format_service_error(&error, &self.config),
-                    )
-                })?;
+            let polled = runtime().block_on(
+                self.client
+                    .get_query_execution()
+                    .query_execution_id(query_execution_id)
+                    .send(),
+            );
+
+            let output = match polled {
+                Ok(output) => {
+                    poll_failures = 0;
+                    output
+                }
+                Err(error) => {
+                    let formatted =
+                        ATHENA_ERROR_FORMATTER.format_service_error(&error, &self.config);
+                    poll_failures += 1;
+
+                    if formatted.retriable && poll_failures < MAX_POLL_FAILURES {
+                        std::thread::sleep(interval);
+                        interval = (interval * 2).min(MAX_POLL_INTERVAL);
+                        continue;
+                    }
+
+                    self.stop(query_execution_id);
+                    return Err(classify_query_error(formatted));
+                }
+            };
 
             let execution = output.query_execution.ok_or_else(|| {
                 DbError::query_failed("Athena returned no query execution status")
@@ -258,6 +314,7 @@ pub(crate) fn stop_queries(
     config: &AthenaProfileConfig,
     running: &RunningQueries,
 ) -> Result<(), DbError> {
+    running.record_cancellation();
     let mut first_error = None;
 
     for query_execution_id in running.snapshot() {
@@ -445,6 +502,16 @@ mod tests {
             result_rows(&result_set, &columns),
             vec![vec![Value::Int(1), Value::Null]]
         );
+    }
+
+    #[test]
+    fn a_cancel_request_is_visible_to_a_query_that_is_still_starting() {
+        let running = RunningQueries::default();
+        let before = running.cancellations();
+
+        running.clone().record_cancellation();
+
+        assert_ne!(running.cancellations(), before);
     }
 
     #[test]

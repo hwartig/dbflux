@@ -1724,6 +1724,14 @@ fn build_driver_registry() -> HashMap<String, Arc<dyn DbDriver>> {
         );
     }
 
+    #[cfg(feature = "athena")]
+    {
+        registry.insert(
+            "athena".to_string(),
+            Arc::new(dbflux_driver_athena::AthenaDriver::new()),
+        );
+    }
+
     registry
 }
 
