@@ -2186,6 +2186,7 @@ encryption = "none"
             (DbKind::S3, "S3", "s3"),
             (DbKind::ClickHouse, "ClickHouse", "clickhouse"),
             (DbKind::Turso, "Turso", "turso"),
+            (DbKind::Athena, "Athena", "athena"),
         ];
 
         for (expected, kind_str, driver_id) in variants {

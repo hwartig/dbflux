@@ -561,6 +561,9 @@ fn profile_config_context(config: &DbConfig) -> (Option<String>, Option<u16>, Op
             None,
             None,
         ),
+        DbConfig::Athena {
+            region, database, ..
+        } => (Some(region.clone()), None, database.clone()),
         DbConfig::External { values, .. } => {
             let host = values.get("host").cloned();
             let port = values

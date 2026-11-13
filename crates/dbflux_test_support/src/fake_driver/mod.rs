@@ -644,6 +644,15 @@ impl DbDriver for FakeDriver {
                 access_key_id: get_optional_string(values, "access_key_id"),
                 endpoint: get_optional_string(values, "endpoint"),
             },
+            DbKind::Athena => DbConfig::Athena {
+                region: get_string(values, "region", "us-east-1"),
+                profile: get_optional_string(values, "profile"),
+                access_key_id: get_optional_string(values, "access_key_id"),
+                workgroup: get_string(values, "workgroup", "primary"),
+                catalog: get_string(values, "catalog", "AwsDataCatalog"),
+                database: get_optional_string(values, "database"),
+                output_location: get_optional_string(values, "output_location"),
+            },
             DbKind::ClickHouse => DbConfig::ClickHouse {
                 url: get_string(values, "url", "http://localhost:8123"),
                 user: get_string(values, "user", "default"),
@@ -833,6 +842,29 @@ impl DbDriver for FakeDriver {
             DbConfig::Turso { url } => {
                 values.insert("url".to_string(), url.clone());
             }
+            DbConfig::Athena {
+                region,
+                profile,
+                access_key_id,
+                workgroup,
+                catalog,
+                database,
+                output_location,
+            } => {
+                values.insert("region".to_string(), region.clone());
+                values.insert("profile".to_string(), profile.clone().unwrap_or_default());
+                values.insert(
+                    "access_key_id".to_string(),
+                    access_key_id.clone().unwrap_or_default(),
+                );
+                values.insert("workgroup".to_string(), workgroup.clone());
+                values.insert("catalog".to_string(), catalog.clone());
+                values.insert("database".to_string(), database.clone().unwrap_or_default());
+                values.insert(
+                    "output_location".to_string(),
+                    output_location.clone().unwrap_or_default(),
+                );
+            }
             DbConfig::External { values: vals, .. } => {
                 values.extend(vals.clone());
             }
@@ -908,6 +940,7 @@ fn active_database_from_profile(profile: &ConnectionProfile) -> Option<String> {
         DbConfig::S3 { .. } | DbConfig::AwsSecrets { .. } => None,
         DbConfig::ClickHouse { database, .. } => Some(database.clone()),
         DbConfig::Turso { .. } => None,
+        DbConfig::Athena { database, .. } => database.clone(),
         DbConfig::External { values, .. } => values.get("database").cloned(),
     }
 }
@@ -931,7 +964,8 @@ fn metadata_for_kind(kind: DbKind) -> &'static DriverMetadata {
         DbKind::Redshift => &REDSHIFT_METADATA,
         DbKind::S3 => &FAKE_S3_METADATA,
         DbKind::AwsSecrets => &FAKE_AWS_SECRETS_METADATA,
-        DbKind::ClickHouse => &FAKE_CLICKHOUSE_METADATA,
+        // Athena is read-only analytical SQL; the ClickHouse fake covers it.
+        DbKind::ClickHouse | DbKind::Athena => &FAKE_CLICKHOUSE_METADATA,
         DbKind::Turso => &FAKE_TURSO_METADATA,
         // DuckDB is an embedded SQL engine; the SQLite fake covers it.
         DbKind::DuckDB => &FAKE_SQLITE_METADATA,
@@ -952,7 +986,7 @@ fn form_for_kind(kind: DbKind) -> &'static DriverFormDef {
         DbKind::Redshift => &REDSHIFT_FORM,
         // The AWS secrets driver asks for the same region, profile and
         // static-credential fields as S3.
-        DbKind::S3 | DbKind::AwsSecrets => &S3_FORM,
+        DbKind::S3 | DbKind::AwsSecrets | DbKind::Athena => &S3_FORM,
         DbKind::ClickHouse => &CLICKHOUSE_FORM,
         DbKind::Turso => &TURSO_FORM,
     }

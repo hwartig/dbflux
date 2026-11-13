@@ -492,6 +492,7 @@ crates/
   dbflux_driver_s3/         # AWS S3 对象存储驱动程序（DatabaseCategory::ObjectStorage）
     src/driver.rs           # 存储桶/对象发现、ObjectStoreConnection 实现、预签名/复制/版本
   dbflux_driver_aws_secrets/ # AWS Secrets Manager + Parameter Store 驱动程序（DatabaseCategory::SecretStore）
+  dbflux_driver_athena/     # Amazon Athena SQL 驱动程序（DatabaseCategory::Relational）
     src/secrets_manager/    # 基于 ListSecrets/DescribeSecret/GetSecretValue 的 SecretStoreSource
     src/parameter_store/    # 基于 DescribeParameters/GetParameter 的 SecretStoreSource，客户端路径分组
   dbflux_aws/               # AWS 认证提供程序 + Secrets Manager/SSM 取值提供程序
@@ -935,6 +936,11 @@ stateDiagram-v2
   - `ObjectStoreConnection` 实现覆盖上传、删除、递归前缀/存储桶删除（批量 `DeleteObjects`）、复制、预签名、存储桶详情/版本控制与对象版本
   - 界面提供完整 CRUD：上传、需输入确认的递归删除、创建文件夹/存储桶（按端点优雅降级）、重命名（先复制后删除）、预签名 URL
   - 启用审计时，在存储桶表格或对象浏览器中进行的每次变更都在 `EventCategory::ObjectStorage` 下审计；审计写入失败时只记录一条警告，变更依然生效，且不会写入替代记录；侧边栏的 Delete bucket 操作属于根分区操作，在 `EventCategory::Governance` 下审计。凭据与预签名 URL 从不被记录到日志或持久化
+- **Amazon Athena**：`crates/dbflux_driver_athena/` —— `aws-sdk-athena` 驱动程序（`DatabaseCategory::Relational`、`QueryLanguage::Sql`）：
+  - 身份验证与 S3 驱动程序相同：AWS 配置/SSO（`AuthProfileRef`）、静态访问密钥凭据或默认凭据链
+  - 查询通过 `StartQueryExecution` 运行，用 `GetQueryExecution` 轮询，结果通过 `GetQueryResults` 分页读取为带类型的列；取消时调用 `StopQueryExecution`
+  - 架构浏览读取数据目录（`ListDatabases`、`ListTableMetadata`、`GetTableMetadata`），不运行任何查询
+  - 其方言将 `OFFSET` 写在 `LIMIT` 之前；不提供变更能力、事务和强制只读执行
 - **AWS Secrets**：`crates/dbflux_driver_aws_secrets/` —— `aws-sdk-secretsmanager` + `aws-sdk-ssm` 驱动程序（`DatabaseCategory::SecretStore`）：
   - 通过 `Connection::secret_stores()` 与提供方无关的 `SecretStoreSource` 接缝（`dbflux_core/src/connection/secret_store/`）暴露两个存储库，由 `DriverCapabilities::SECRET_STORE` 门控；各存储库的 `SecretStoreCapabilities` 门控 UI 行为
   - 列表（`ListSecrets`、`DescribeParameters`）从不读取值；Parameter Store 路径在客户端分组为直接条目与子路径
@@ -1050,6 +1056,7 @@ DBFlux 支持 Model Context Protocol（MCP），用于接入 AI 客户端，并�
 - DuckDB：内置的 `duckdb` 驱动程序，面向文件、内存数据库与 DuckLake 目录，每个文件共享一个实例，按目录发现数据库，支持查询取消与只读事务（crates/dbflux_driver_duckdb/src/connection.rs）。
 - Amazon S3：`aws-sdk-s3` 驱动程序，支持 AWS 配置/SSO 或静态凭据，对兼容 S3 的端点（Cloudflare R2、MinIO）支持端点覆盖与路径风格寻址，并支持存储桶/对象 CRUD、预签名 URL 与复制/版本（crates/dbflux_driver_s3/src/driver.rs）。
 - AWS Secrets：`aws-sdk-secretsmanager` 与 `aws-sdk-ssm` 驱动程序，支持 AWS 配置/SSO 或静态凭据与端点覆盖、分页的密钥与参数列表、详情以及显式读取值（crates/dbflux_driver_aws_secrets/src/driver/mod.rs）。
+- Amazon Athena：`aws-sdk-athena` 驱动程序，支持 AWS 配置/SSO 或静态凭据、工作组与数据目录设置、目录浏览、可取消的查询，以及供图表和仪表板使用的带类型结果（crates/dbflux_driver_athena/src/driver.rs）。
 - AWS 认证栈：`dbflux_aws` 提供 AWS SSO/共享/静态认证提供程序、SSO 登录编排、账户/角色发现，以及新保存认证配置对 `~/.aws/config` 的回写。
 - 本地 IPC/RPC：`interprocess` Socket + 带版本号的消息信封，用于应用控制与 RPC 服务通信（`crates/dbflux_ipc/`、`crates/dbflux_driver_ipc/`、`crates/dbflux_driver_host/`）。`dbflux_app::rpc_services` 发现已持久化的服务描述符，把 `RpcServiceKind::Driver` 适配为运行时 `DbDriver`，并把 `RpcServiceKind::AuthProvider` 接入 `RpcAuthProvider`（它实现 `DynAuthProvider`），并把 `RpcServiceKind::SecretProvider` 接入 `RpcSecretProvider`（它实现 `DynSecretProvider`；参见 [Secret Provider RPC Protocol](../SECRET_PROVIDER_RPC_PROTOCOL.md)）。保持 `rpc:<socket_id>` 的兼容性。认证提供程序的 IPC 协议为 v1.2：新增 `FetchDynamicOptions` / `DynamicOptions` 变体与 `secret_dependency_opt_in` 清单标志。认证令牌由 `dbflux_ipc/src/auth.rs` 管理。
 - 代理：经由 `dbflux_tunnel_core::Tunnel` 的 SOCKS5/HTTP CONNECT 隧道（crates/dbflux_proxy/src/lib.rs）。
@@ -1060,7 +1067,7 @@ DBFlux 支持 Model Context Protocol（MCP），用于接入 AI 客户端，并�
 ## 配置
 
 - 工作区设置：`Cargo.toml` 定义工作区成员与共享依赖。
-- 应用 feature：`crates/dbflux/Cargo.toml` 门控 `sqlite`、`postgres`、`mysql`、`mongodb`、`redis`、`dynamodb`、`cloudwatch`、`influxdb`、`mssql`、`redshift`、`clickhouse`、`s3`、`aws_secrets`、`lua`、`aws` 与 `mcp`（本分支默认启用）。
+- 应用 feature：`crates/dbflux/Cargo.toml` 门控 `sqlite`、`postgres`、`mysql`、`mongodb`、`redis`、`dynamodb`、`cloudwatch`、`influxdb`、`mssql`、`redshift`、`clickhouse`、`s3`、`aws_secrets`、`athena`、`lua`、`aws` 与 `mcp`（本分支默认启用）。
 - 运行时数据：所有运行时配置都存放在 `~/.local/share/dbflux/dbflux.db`（单个 SQLite 文件）。
   - `cfg_connection_profiles` + 子表（认证、代理、SSH 绑定）
   - `cfg_auth_profiles`（与提供程序无关的认证配置存储）

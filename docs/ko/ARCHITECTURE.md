@@ -487,6 +487,7 @@ crates/
   dbflux_driver_s3/         # AWS S3 개체 스토리지 드라이버 (DatabaseCategory::ObjectStorage)
     src/driver.rs           # 버킷/개체 탐색, ObjectStoreConnection 구현, presign/copy/versions
   dbflux_driver_aws_secrets/ # AWS Secrets Manager + Parameter Store 드라이버 (DatabaseCategory::SecretStore)
+  dbflux_driver_athena/     # Amazon Athena SQL 드라이버 (DatabaseCategory::Relational)
     src/secrets_manager/    # ListSecrets/DescribeSecret/GetSecretValue 위의 SecretStoreSource
     src/parameter_store/    # DescribeParameters/GetParameter 위의 SecretStoreSource, 클라이언트 측 경로 그룹화
   dbflux_aws/               # AWS 인증 공급자 + Secrets Manager/SSM 값 공급자
@@ -919,6 +920,11 @@ stateDiagram-v2
   - `ObjectStoreConnection` 구현은 업로드, 삭제, 재귀적 접두사/버킷 삭제(일괄 처리된 `DeleteObjects`), 복사, 사전 서명, 버킷 세부 정보/버전 관리, 개체 버전을 다룹니다
   - UI의 전체 CRUD: 업로드, 확인 입력 방식의 재귀 삭제, 엔드포인트별 단계적 기능 저하가 있는 폴더/버킷 만들기, 이름 바꾸기(복사 후 삭제), 사전 서명된 URL
   - 버킷 테이블이나 객체 브라우저에서 수행한 모든 변경은 감사가 활성화된 경우 `EventCategory::ObjectStorage` 아래로 감사 기록됩니다. 감사 기록 쓰기가 실패하면 경고가 로그에 남고 변경은 그대로 유지되며, 대체 기록은 남지 않습니다; 사이드바의 Delete bucket 동작은 루트 섹션 동작이므로 `EventCategory::Governance` 아래로 감사 기록됩니다. 자격 증명과 사전 서명된 URL은 절대 로깅되거나 저장되지 않습니다
+- **Amazon Athena**: `crates/dbflux_driver_athena/` — `aws-sdk-athena` 드라이버(`DatabaseCategory::Relational`, `QueryLanguage::Sql`)입니다:
+  - S3 드라이버와 같은 인증: AWS 프로필/SSO(`AuthProfileRef`), 정적 액세스 키 자격 증명 또는 기본 자격 증명 체인
+  - 쿼리는 `StartQueryExecution`으로 실행하고 `GetQueryExecution`으로 폴링하며, 결과는 `GetQueryResults`로 페이지를 나누어 형식이 지정된 열로 읽습니다. 취소는 `StopQueryExecution`을 호출합니다
+  - 스키마 탐색은 쿼리를 실행하지 않고 데이터 카탈로그(`ListDatabases`, `ListTableMetadata`, `GetTableMetadata`)를 읽습니다
+  - 방언은 `LIMIT` 앞에 `OFFSET`을 씁니다. 변경 기능, 트랜잭션, 강제 읽기 전용 실행은 없습니다
 - **AWS Secrets**: `crates/dbflux_driver_aws_secrets/` — `aws-sdk-secretsmanager` + `aws-sdk-ssm` 드라이버(`DatabaseCategory::SecretStore`)입니다:
   - `Connection::secret_stores()`와 공급자 중립적인 `SecretStoreSource` seam(`dbflux_core/src/connection/secret_store/`)으로 두 저장소를 노출하며, `DriverCapabilities::SECRET_STORE`로 게이트됩니다. 저장소별 `SecretStoreCapabilities`가 UI 동작을 게이트합니다
   - 목록(`ListSecrets`, `DescribeParameters`)은 값을 절대 가져오지 않습니다. Parameter Store 경로는 클라이언트 측에서 직접 항목과 하위 경로로 묶입니다
@@ -1032,6 +1038,7 @@ DBFlux는 완전한 거버넌스 계층과 함께 AI 클라이언트 통합을 �
 - TursoDB: Hrana HTTP 위의 `turso_serverless` 드라이버로, 프로필별 Tokio 브리징, PRAGMA 기반 스키마 탐색, 타입이 지정된 CRUD, 대화형 트랜잭션을 위한 스트림별 실행 세션을 제공합니다 (crates/dbflux_driver_turso/src/connection.rs).
 - Amazon S3: `aws-sdk-s3` 드라이버로, AWS 프로필/SSO 또는 정적 자격 증명, S3 호환 엔드포인트(Cloudflare R2, MinIO)를 위한 엔드포인트 재정의와 경로 스타일 주소 지정, 버킷/개체 CRUD, presigned URL, 복사/버전 지원을 제공합니다 (crates/dbflux_driver_s3/src/driver.rs).
 - AWS Secrets: `aws-sdk-secretsmanager`와 `aws-sdk-ssm` 드라이버로, AWS 프로필/SSO 또는 정적 자격 증명과 엔드포인트 재정의, 페이지 나누기 시크릿 및 파라미터 목록, 세부 정보, 명시적 값 조회를 제공합니다 (crates/dbflux_driver_aws_secrets/src/driver/mod.rs).
+- Amazon Athena: `aws-sdk-athena` 드라이버로, AWS 프로필/SSO 또는 정적 자격 증명, 작업 그룹 및 데이터 카탈로그 설정, 카탈로그 탐색, 취소 가능한 쿼리, 차트와 대시보드를 위한 형식이 지정된 결과를 지원합니다 (crates/dbflux_driver_athena/src/driver.rs).
 - AWS 인증 스택: `dbflux_aws`는 AWS SSO/공유/정적 인증 제공자, SSO 로그인 오케스트레이션, 계정/역할 탐색, 새로 저장된 인증 프로필을 위한 `~/.aws/config` 프로필 쓰기 되돌리기를 제공합니다.
 - 로컬 IPC/RPC: 앱 제어와 RPC 서비스 통신을 위한 `interprocess` 소켓 + 버전이 지정된 엔벨로프 (`crates/dbflux_ipc/`, `crates/dbflux_driver_ipc/`, `crates/dbflux_driver_host/`). `dbflux_app::rpc_services`는 영속화된 서비스 디스크립터를 탐색하고, `RpcServiceKind::Driver`를 런타임 `DbDriver`로 변환하며, `RpcServiceKind::AuthProvider`를 `RpcAuthProvider`(`DynAuthProvider`를 구현)에, `RpcServiceKind::SecretProvider`를 `RpcSecretProvider`(`DynSecretProvider`를 구현, [Secret Provider RPC Protocol](../SECRET_PROVIDER_RPC_PROTOCOL.md) 참고)에 연결합니다. `rpc:<socket_id>` 호환성을 유지합니다. 인증 제공자 IPC 프로토콜은 v1.2입니다: `FetchDynamicOptions` / `DynamicOptions` 변형과 `secret_dependency_opt_in` 매니페스트 플래그를 추가합니다. 인증 토큰은 `dbflux_ipc/src/auth.rs`가 관리합니다.
 - 프록시: `dbflux_tunnel_core::Tunnel`을 통한 SOCKS5/HTTP CONNECT 터널 (crates/dbflux_proxy/src/lib.rs).
@@ -1042,7 +1049,7 @@ DBFlux는 완전한 거버넌스 계층과 함께 AI 클라이언트 통합을 �
 ## 구성
 
 - 워크스페이스 설정: `Cargo.toml`은 워크스페이스 멤버와 공유 종속성을 정의합니다.
-- 앱 기능: `crates/dbflux/Cargo.toml`은 `sqlite`, `postgres`, `mysql`, `mongodb`, `redis`, `dynamodb`, `cloudwatch`, `influxdb`, `mssql`, `redshift`, `clickhouse`, `s3`, `aws_secrets`, `lua`, `aws`, `mcp` 기능 플래그를 게이트합니다 (이 브랜치에서 기본 활성화).
+- 앱 기능: `crates/dbflux/Cargo.toml`은 `sqlite`, `postgres`, `mysql`, `mongodb`, `redis`, `dynamodb`, `cloudwatch`, `influxdb`, `mssql`, `redshift`, `clickhouse`, `s3`, `aws_secrets`, `athena`, `lua`, `aws`, `mcp` 기능 플래그를 게이트합니다 (이 브랜치에서 기본 활성화).
 - 런타임 데이터: 모든 런타임 구성은 `~/.local/share/dbflux/dbflux.db`(단일 SQLite 파일)에 저장됩니다.
   - `cfg_connection_profiles` + 하위 테이블 (인증, 프록시, SSH 바인딩)
   - `cfg_auth_profiles` (제공자에 구애받지 않는 인증 프로필 저장소)

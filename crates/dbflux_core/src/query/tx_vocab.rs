@@ -131,6 +131,7 @@ impl TransactionVocab {
             | DbKind::Redshift
             | DbKind::S3
             | DbKind::AwsSecrets
+            | DbKind::Athena
             | DbKind::ClickHouse => None,
         }
     }

@@ -323,6 +323,7 @@ impl SecretManager {
             | DbConfig::InfluxDB { .. }
             | DbConfig::S3 { .. }
             | DbConfig::AwsSecrets { .. }
+            | DbConfig::Athena { .. }
             | DbConfig::ClickHouse { .. }
             | DbConfig::Turso { .. }
             | DbConfig::DuckDB { .. }

@@ -97,6 +97,7 @@ macOS와 Linux에서는 Homebrew로 `brew install --cask 0xErwin1/dbflux/dbflux`
 - 로그 그룹/스트림 탐색과 이벤트 스트리밍을 지원하는 **CloudWatch Logs**
 - 버킷 탐색, 개체 미리 보기/편집, 전체 CRUD, 사전 서명된 URL을 지원하는 **Amazon S3** — S3 호환 엔드포인트(Cloudflare R2, MinIO) 포함
 - 페이지 나누기 목록, 파라미터 경로 탐색, 시크릿 세부 정보, 명시적으로 요청할 때만 감사와 함께 값을 조회하는 **AWS Secrets Manager 및 Parameter Store**
+- S3 데이터에 대한 SQL 쿼리, 데이터 카탈로그 탐색, 쿼리 취소, 차트와 대시보드에 쓸 수 있는 결과를 지원하는 **Amazon Athena**
 - **RPC를 통한 외부 드라이버** ([Driver RPC Protocol](DRIVER_RPC_PROTOCOL.md)을 통해 프로세스 외부 드라이버 등록)
 
 전체 기능 매트릭스와 드라이버별 제한 사항은 [docs/DRIVERS.md](DRIVERS.md)를 참조하세요.

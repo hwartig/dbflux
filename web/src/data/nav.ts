@@ -79,6 +79,7 @@ export const DOCS_SECTIONS: readonly DocsSection[] = [
       'drivers/cloudwatch',
       'drivers/s3',
       'drivers/aws_secrets',
+      'drivers/athena',
       'drivers/ipc',
     ],
   },
@@ -159,6 +160,7 @@ export const DOC_TITLES: Readonly<Record<string, string>> = {
   'drivers/cloudwatch': 'CloudWatch',
   'drivers/s3': 'S3',
   'drivers/aws_secrets': 'AWS Secrets',
+  'drivers/athena': 'Athena',
   'drivers/ipc': 'External RPC drivers',
 };
 

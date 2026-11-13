@@ -74,6 +74,9 @@ use dbflux_driver_s3::S3Driver;
 #[cfg(feature = "aws_secrets")]
 use dbflux_driver_aws_secrets::AwsSecretsDriver;
 
+#[cfg(feature = "athena")]
+use dbflux_driver_athena::AthenaDriver;
+
 use crate::auth_provider_registry::AuthProviderRegistry;
 use crate::config_loader::{EditableGlobalHook, HookLoadDiagnostic, ProtectedHookRow};
 use crate::rpc_services::external_audit::{ExternalAuditSink, NoOpContextProvider};
@@ -1349,6 +1352,11 @@ impl AppState {
         #[cfg(feature = "aws_secrets")]
         {
             drivers.insert("aws_secrets".to_string(), Arc::new(AwsSecretsDriver::new()));
+        }
+
+        #[cfg(feature = "athena")]
+        {
+            drivers.insert("athena".to_string(), Arc::new(AthenaDriver::new()));
         }
 
         drivers

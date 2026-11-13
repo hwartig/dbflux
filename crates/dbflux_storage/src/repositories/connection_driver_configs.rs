@@ -380,6 +380,32 @@ impl ConnectionDriverConfigDto {
                 dto.dynamo_endpoint = endpoint.clone();
                 dto.s3_access_key_id = access_key_id.clone();
             }
+            // Workgroup, catalog and output location ride in the external
+            // values column, the way DuckDB stores its extras, so Athena
+            // needs no schema migration.
+            DbConfig::Athena {
+                region,
+                profile,
+                access_key_id,
+                workgroup,
+                catalog,
+                database,
+                output_location,
+            } => {
+                dto.dynamo_region = Some(region.clone());
+                dto.dynamo_profile = profile.clone();
+                dto.s3_access_key_id = access_key_id.clone();
+                dto.database_name = database.clone();
+                let extras: std::collections::HashMap<&str, &String> = [
+                    ("workgroup", Some(workgroup)),
+                    ("catalog", Some(catalog)),
+                    ("output_location", output_location.as_ref()),
+                ]
+                .into_iter()
+                .filter_map(|(key, value)| value.map(|value| (key, value)))
+                .collect();
+                dto.external_values_json = Some(serde_json::to_string(&extras).unwrap_or_default());
+            }
             DbConfig::ClickHouse {
                 url,
                 user,
@@ -649,6 +675,29 @@ impl ConnectionDriverConfigDto {
             DbKind::Turso => Some(DbConfig::Turso {
                 url: self.uri.clone().unwrap_or_default(),
             }),
+            DbKind::Athena => {
+                let mut extras: std::collections::HashMap<String, String> = self
+                    .external_values_json
+                    .as_deref()
+                    .and_then(|json| serde_json::from_str(json).ok())
+                    .unwrap_or_default();
+                Some(DbConfig::Athena {
+                    region: self.dynamo_region.clone().unwrap_or_default(),
+                    profile: self.dynamo_profile.clone(),
+                    access_key_id: self.s3_access_key_id.clone(),
+                    workgroup: extras
+                        .remove("workgroup")
+                        .unwrap_or_else(|| "primary".to_string()),
+                    catalog: extras
+                        .remove("catalog")
+                        .unwrap_or_else(|| "AwsDataCatalog".to_string()),
+                    database: self
+                        .database_name
+                        .clone()
+                        .filter(|database| !database.is_empty()),
+                    output_location: extras.remove("output_location"),
+                })
+            }
             DbKind::DuckDB => {
                 let mut extras: std::collections::HashMap<String, String> = self
                     .external_values_json
@@ -688,6 +737,7 @@ fn db_kind_to_str(kind: DbKind) -> String {
         DbKind::Turso => "Turso",
         DbKind::DuckDB => "DuckDB",
         DbKind::AwsSecrets => "AwsSecrets",
+        DbKind::Athena => "Athena",
     }
     .to_string()
 }
@@ -710,6 +760,7 @@ fn str_to_db_kind(s: &str) -> Option<DbKind> {
         "Turso" => Some(DbKind::Turso),
         "DuckDB" => Some(DbKind::DuckDB),
         "AwsSecrets" => Some(DbKind::AwsSecrets),
+        "Athena" => Some(DbKind::Athena),
         _ => None,
     }
 }
@@ -1525,6 +1576,62 @@ mod tests {
                 assert_eq!(profile.as_deref(), Some("prod-sso"));
                 assert_eq!(access_key_id.as_deref(), Some("AKIAEXAMPLE"));
                 assert_eq!(endpoint.as_deref(), Some("http://localhost:4566"));
+            }
+            other => panic!("unexpected config: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn athena_driver_config_roundtrips_through_repository() {
+        let (_temp_dir, repo) = temp_repo();
+        let profile_id = uuid::Uuid::new_v4().to_string();
+
+        repo.conn()
+            .execute(
+                r#"
+                INSERT INTO cfg_connection_profiles (
+                    id, name, driver_id, kind, created_at, updated_at
+                ) VALUES (?1, 'Lake', 'athena', 'athena', datetime('now'), datetime('now'))
+                "#,
+                params![profile_id],
+            )
+            .expect("insert profile");
+
+        let config = DbConfig::Athena {
+            region: "eu-central-1".to_string(),
+            profile: Some("analytics-sso".to_string()),
+            access_key_id: None,
+            workgroup: "analytics".to_string(),
+            catalog: "lake".to_string(),
+            database: Some("sales".to_string()),
+            output_location: Some("s3://results/athena/".to_string()),
+        };
+
+        let dto = ConnectionDriverConfigDto::from_db_config(profile_id.clone(), &config);
+        repo.upsert(&dto).expect("upsert config");
+
+        let restored = repo
+            .get_for_profile(&profile_id)
+            .expect("load config")
+            .expect("stored config");
+
+        match restored.to_db_config().expect("db config") {
+            DbConfig::Athena {
+                region,
+                profile,
+                access_key_id,
+                workgroup,
+                catalog,
+                database,
+                output_location,
+            } => {
+                assert_eq!(region, "eu-central-1");
+                assert_eq!(profile.as_deref(), Some("analytics-sso"));
+                assert_eq!(access_key_id, None);
+                assert_eq!(workgroup, "analytics");
+                assert_eq!(catalog, "lake");
+                assert_eq!(database.as_deref(), Some("sales"));
+                assert_eq!(output_location.as_deref(), Some("s3://results/athena/"));
             }
             other => panic!("unexpected config: {other:?}"),
         }

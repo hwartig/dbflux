@@ -1103,6 +1103,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-athena"
+version = "1.117.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85c80ac4906f242b7c820a1e89fa2b179a69c329015e31d4281d069e2dca64a4"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-types",
+ "bytes",
+ "fastrand",
+ "http 0.2.12",
+ "http 1.4.0",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
 name = "aws-sdk-cloudwatch"
 version = "1.128.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3225,6 +3251,7 @@ dependencies = [
  "dbflux_audit",
  "dbflux_aws",
  "dbflux_core",
+ "dbflux_driver_athena",
  "dbflux_driver_aws_secrets",
  "dbflux_driver_clickhouse",
  "dbflux_driver_cloudwatch",
@@ -3421,6 +3448,19 @@ name = "dbflux_diagram"
 version = "0.13.0-dev.0"
 dependencies = [
  "petgraph",
+]
+
+[[package]]
+name = "dbflux_driver_athena"
+version = "0.13.0-dev.0"
+dependencies = [
+ "aws-config",
+ "aws-sdk-athena",
+ "chrono",
+ "dbflux_core",
+ "hex",
+ "log",
+ "tokio",
 ]
 
 [[package]]

@@ -230,6 +230,7 @@ fn connection_reports_expected_schema_loading_strategy_by_kind() {
             DbKind::Redshift => DbConfig::default_redshift(),
             DbKind::S3 => DbConfig::default_s3(),
             DbKind::AwsSecrets => DbConfig::default_aws_secrets(),
+            DbKind::Athena => DbConfig::default_athena(),
             DbKind::ClickHouse => DbConfig::default_clickhouse(),
             DbKind::Turso => DbConfig::default_turso(),
             DbKind::DuckDB => DbConfig::default_duckdb(),

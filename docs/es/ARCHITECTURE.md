@@ -519,6 +519,7 @@ crates/
   dbflux_driver_s3/         # AWS S3 object-storage driver (DatabaseCategory::ObjectStorage)
     src/driver.rs           # Bucket/object discovery, ObjectStoreConnection impl, presign/copy/versions
   dbflux_driver_aws_secrets/ # AWS Secrets Manager + Parameter Store driver (DatabaseCategory::SecretStore)
+  dbflux_driver_athena/     # Amazon Athena SQL driver (DatabaseCategory::Relational)
     src/secrets_manager/    # SecretStoreSource over ListSecrets/DescribeSecret/GetSecretValue
     src/parameter_store/    # SecretStoreSource over DescribeParameters/GetParameter, client-side path grouping
   dbflux_aws/               # AWS auth providers + Secrets Manager/SSM value providers
@@ -1670,6 +1671,17 @@ flujo de release/nightly en sí está documentado en `docs/RELEASE.md`.
     sidebar es una acción de root section y se audita bajo
     `EventCategory::Governance`. Las credenciales y URLs presignadas nunca se
     registran ni persisten
+- **Amazon Athena**: `crates/dbflux_driver_athena/` — driver `aws-sdk-athena`
+  (`DatabaseCategory::Relational`, `QueryLanguage::Sql`):
+  - Autenticación como en el driver de S3: AWS profile/SSO (`AuthProfileRef`),
+    credenciales estáticas de access key, o la cadena de credenciales por defecto
+  - Las queries se ejecutan con `StartQueryExecution`, se consultan con
+    `GetQueryExecution`, y los resultados se paginan con `GetQueryResults` en
+    columnas tipadas; cancelar llama a `StopQueryExecution`
+  - La navegación del schema lee el catálogo de datos (`ListDatabases`,
+    `ListTableMetadata`, `GetTableMetadata`) sin ejecutar ninguna query
+  - Su dialecto escribe `OFFSET` antes de `LIMIT`; sin capacidades de mutación,
+    transacciones ni ejecución de solo lectura forzada
 - **AWS Secrets**: `crates/dbflux_driver_aws_secrets/` — driver
   `aws-sdk-secretsmanager` + `aws-sdk-ssm` (`DatabaseCategory::SecretStore`):
   - Expone dos almacenes con `Connection::secret_stores()` y el seam neutral al
@@ -1990,6 +2002,10 @@ IA con una capa completa de gobernanza:
   profile/SSO o credenciales estáticas y override de endpoint, listado paginado
   de secretos y parámetros, detalles y lectura explícita del valor
   (crates/dbflux_driver_aws_secrets/src/driver/mod.rs).
+- Amazon Athena: driver `aws-sdk-athena` con AWS profile/SSO o credenciales
+  estáticas, configuración de workgroup y catálogo de datos, navegación del
+  catálogo, queries cancelables y resultados tipados para gráficos y dashboards
+  (crates/dbflux_driver_athena/src/driver.rs).
 - Stack de auth de AWS: `dbflux_aws` provee providers de auth AWS
   SSO/shared/static, orquestación de login SSO, descubrimiento de account/role,
   y write-back del profile `~/.aws/config` para los auth profiles recién
@@ -2025,7 +2041,7 @@ IA con una capa completa de gobernanza:
   dependencias compartidas.
 - Features de la app: `crates/dbflux/Cargo.toml` activa `sqlite`, `postgres`,
   `mysql`, `mongodb`, `redis`, `dynamodb`, `cloudwatch`, `influxdb`, `mssql`,
-  `redshift`, `clickhouse`, `s3`, `aws_secrets`, `lua`, `aws`, y `mcp` (habilitadas por defecto
+  `redshift`, `clickhouse`, `s3`, `aws_secrets`, `athena`, `lua`, `aws`, y `mcp` (habilitadas por defecto
   en esta branch).
 - Datos de runtime: toda la configuración de runtime se almacena en
   `~/.local/share/dbflux/dbflux.db` (un único archivo SQLite).

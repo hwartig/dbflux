@@ -29,6 +29,7 @@ pub enum DbKind {
     Turso,
     DuckDB,
     AwsSecrets,
+    Athena,
 }
 
 impl DbKind {
@@ -50,6 +51,7 @@ impl DbKind {
             DbKind::Turso => "TursoDB",
             DbKind::DuckDB => "DuckDB",
             DbKind::AwsSecrets => "AWS Secrets",
+            DbKind::Athena => "Amazon Athena",
         }
     }
 }
@@ -656,6 +658,35 @@ pub enum DbConfig {
         #[serde(default)]
         endpoint: Option<String>,
     },
+    /// Amazon Athena: SQL over data in S3, run through a workgroup.
+    ///
+    /// Auth follows `S3`: an AWS profile/SSO `AuthProfileRef` (`profile`) or
+    /// static credentials (`access_key_id` plus the connection's
+    /// keyring-backed secret).
+    Athena {
+        /// AWS region the workgroup lives in.
+        region: String,
+        /// Profile/SSO auth-profile reference, bound to the `profile`
+        /// `DRIVER_FORM` field declared as `FormFieldKind::AuthProfileRef`.
+        #[serde(default)]
+        profile: Option<String>,
+        /// Static AWS access key id, stored in cleartext like `user` on
+        /// other drivers.
+        #[serde(default)]
+        access_key_id: Option<String>,
+        /// Workgroup every query runs in.
+        workgroup: String,
+        /// Data catalog whose databases the schema tree lists.
+        catalog: String,
+        /// Database unqualified table names resolve against. `None` leaves
+        /// it to Athena's own default (`default`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        database: Option<String>,
+        /// `s3://` location for query results. `None` relies on the
+        /// workgroup's configured location or managed query results.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_location: Option<String>,
+    },
     /// Generic config for external RPC drivers.
     External {
         kind: DbKind,
@@ -686,6 +717,7 @@ impl DbConfig {
             DbConfig::Turso { .. } => DbKind::Turso,
             DbConfig::DuckDB { .. } => DbKind::DuckDB,
             DbConfig::AwsSecrets { .. } => DbKind::AwsSecrets,
+            DbConfig::Athena { .. } => DbKind::Athena,
             DbConfig::External { kind, .. } => *kind,
         }
     }
@@ -852,6 +884,18 @@ impl DbConfig {
         }
     }
 
+    pub fn default_athena() -> Self {
+        DbConfig::Athena {
+            region: "us-east-1".to_string(),
+            profile: None,
+            access_key_id: None,
+            workgroup: "primary".to_string(),
+            catalog: "AwsDataCatalog".to_string(),
+            database: None,
+            output_location: None,
+        }
+    }
+
     pub fn default_turso() -> Self {
         DbConfig::Turso { url: String::new() }
     }
@@ -888,6 +932,7 @@ impl DbConfig {
             | DbConfig::InfluxDB { .. }
             | DbConfig::S3 { .. }
             | DbConfig::AwsSecrets { .. }
+            | DbConfig::Athena { .. }
             | DbConfig::ClickHouse { .. }
             | DbConfig::Turso { .. }
             | DbConfig::DuckDB { .. }
@@ -928,6 +973,7 @@ impl DbConfig {
             | DbConfig::InfluxDB { .. }
             | DbConfig::S3 { .. }
             | DbConfig::AwsSecrets { .. }
+            | DbConfig::Athena { .. }
             | DbConfig::ClickHouse { .. }
             | DbConfig::Turso { .. }
             | DbConfig::DuckDB { .. }
@@ -981,6 +1027,7 @@ impl DbConfig {
             | DbConfig::InfluxDB { .. }
             | DbConfig::S3 { .. }
             | DbConfig::AwsSecrets { .. }
+            | DbConfig::Athena { .. }
             | DbConfig::ClickHouse { .. }
             | DbConfig::Turso { .. }
             | DbConfig::DuckDB { .. }
@@ -1027,6 +1074,7 @@ impl DbConfig {
             | DbConfig::InfluxDB { .. }
             | DbConfig::S3 { .. }
             | DbConfig::AwsSecrets { .. }
+            | DbConfig::Athena { .. }
             | DbConfig::ClickHouse { .. }
             | DbConfig::Turso { .. }
             | DbConfig::DuckDB { .. }
@@ -1049,6 +1097,7 @@ impl DbConfig {
             | DbConfig::InfluxDB { .. }
             | DbConfig::S3 { .. }
             | DbConfig::AwsSecrets { .. }
+            | DbConfig::Athena { .. }
             | DbConfig::ClickHouse { .. }
             | DbConfig::Turso { .. }
             | DbConfig::DuckDB { .. }
@@ -1105,6 +1154,7 @@ impl DbConfig {
             | DbConfig::InfluxDB { .. }
             | DbConfig::S3 { .. }
             | DbConfig::AwsSecrets { .. }
+            | DbConfig::Athena { .. }
             | DbConfig::ClickHouse { .. }
             | DbConfig::Turso { .. }
             | DbConfig::DuckDB { .. }
@@ -1141,6 +1191,7 @@ impl DbConfig {
             | DbConfig::InfluxDB { .. }
             | DbConfig::S3 { .. }
             | DbConfig::AwsSecrets { .. }
+            | DbConfig::Athena { .. }
             | DbConfig::ClickHouse { .. }
             | DbConfig::Turso { .. }
             | DbConfig::DuckDB { .. }
@@ -1180,6 +1231,7 @@ impl DbConfig {
             DbConfig::InfluxDB { default_bucket, .. } => default_bucket.clone(),
             DbConfig::ClickHouse { database, .. } => Some(database.clone()),
             DbConfig::S3 { .. } | DbConfig::Turso { .. } => None,
+            DbConfig::Athena { database, .. } => database.clone(),
             DbConfig::External { .. } => None,
         }
     }
@@ -1192,7 +1244,8 @@ impl DbConfig {
             DbConfig::DynamoDB { region, .. }
             | DbConfig::CloudWatchLogs { region, .. }
             | DbConfig::S3 { region, .. }
-            | DbConfig::AwsSecrets { region, .. } => Some(region.as_str()),
+            | DbConfig::AwsSecrets { region, .. }
+            | DbConfig::Athena { region, .. } => Some(region.as_str()),
             _ => None,
         }
     }
@@ -1388,6 +1441,23 @@ impl DbConfig {
                 user,
                 database: database.to_string(),
                 request_timeout_seconds,
+            }),
+            DbConfig::Athena {
+                region,
+                profile,
+                access_key_id,
+                workgroup,
+                catalog,
+                output_location,
+                ..
+            } => Ok(DbConfig::Athena {
+                region,
+                profile,
+                access_key_id,
+                workgroup,
+                catalog,
+                database: Some(database.to_string()),
+                output_location,
             }),
             _ => Err("Changing database is not supported for this database type".to_string()),
         }
@@ -1828,6 +1898,7 @@ impl ConnectionProfile {
             DbKind::Turso => "turso",
             DbKind::DuckDB => "duckdb",
             DbKind::AwsSecrets => "aws_secrets",
+            DbKind::Athena => "athena",
         }
     }
 

@@ -98,6 +98,7 @@ No macOS e no Linux, o Homebrew o instala com `brew install --cask 0xErwin1/dbfl
 - **CloudWatch Logs** com navegação de grupos/streams de log e streaming de eventos
 - **Amazon S3** com navegação de buckets, pré-visualização/edição de objetos, CRUD completo e URLs pré-assinadas, incluindo endpoints compatíveis com S3 (Cloudflare R2, MinIO)
 - **AWS Secrets Manager e Parameter Store** com listagem paginada, navegação por caminhos de parâmetros, detalhes dos segredos e leitura auditada do valor somente sob pedido explícito
+- **Amazon Athena** com consultas SQL sobre dados no S3, navegação do catálogo de dados, cancelamento de consultas e resultados que alimentam gráficos e dashboards
 - **Drivers externos via RPC** (registre drivers fora de processo pelo [Protocolo RPC de drivers](../DRIVER_RPC_PROTOCOL.md))
 
 Veja [docs/DRIVERS.md](../DRIVERS.md) para a matriz completa de recursos e as limitações por driver.
