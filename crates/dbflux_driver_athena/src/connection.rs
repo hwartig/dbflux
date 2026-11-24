@@ -7,18 +7,18 @@ use dbflux_core::{
     DriverMetadata, ExplainRequest, KeyValueConnection, QueryCancelHandle, QueryGenerator,
     QueryHandle, QueryRequest, QueryResult, RelationalConnection, RelationalSchema,
     SchemaLoadingStrategy, SchemaSnapshot, SchemaSnapshotAuthority, SortDirection, SqlDialect,
-    TableBrowseRequest, TableInfo, render_semantic_filter_sql,
+    TableBrowseRequest, TableCountRequest, TableInfo, render_semantic_filter_sql,
 };
 
 use crate::client::{AthenaProfileConfig, runtime};
 use crate::dialect::ATHENA_DIALECT;
 use crate::driver::{ATHENA_METADATA, READ_ONLY_GENERATOR};
 use crate::error_formatter::{ATHENA_ERROR_FORMATTER, classify_connection_error};
+use crate::executor::{AthenaExecutor, RunningQueries, stop_queries};
+use crate::introspection;
 
 /// Rows an `EXPLAIN` of a table reads when the request carries no query.
 const EXPLAIN_TABLE_LIMIT: u32 = 100;
-use crate::executor::{AthenaExecutor, RunningQueries, stop_queries};
-use crate::introspection;
 
 pub(crate) struct AthenaConnection {
     executor: AthenaExecutor,
@@ -274,6 +274,14 @@ impl Connection for AthenaConnection {
         }
 
         self.execute(&query)
+    }
+
+    /// The data grid counts on every table open, and Athena bills a
+    /// `COUNT(*)` for the data it scans.
+    fn count_table(&self, _request: &TableCountRequest) -> Result<u64, DbError> {
+        Err(DbError::NotSupported(
+            "Athena does not count table rows automatically: COUNT(*) is billed for the data it scans. Run SELECT COUNT(*) in the editor.".to_string(),
+        ))
     }
 
     fn explain(&self, request: &ExplainRequest) -> Result<QueryResult, DbError> {

@@ -12,10 +12,7 @@ use dbflux_core::{
     field_required, with_default, with_help,
 };
 
-use crate::client::{
-    DEFAULT_CATALOG, DEFAULT_WORKGROUP, build_client, ensure_output_location,
-    ensure_single_credential_source, profile_config,
-};
+use crate::client::{DEFAULT_CATALOG, DEFAULT_WORKGROUP, build_client, profile_config};
 use crate::connection::{AthenaConnection, probe_connection};
 use crate::dialect::ATHENA_DIALECT;
 
@@ -210,24 +207,27 @@ impl DbDriver for AthenaDriver {
     }
 
     fn build_config(&self, values: &FormValues) -> Result<DbConfig, DbError> {
-        let region = trimmed_optional(values, "region")
-            .ok_or_else(|| DbError::InvalidProfile("AWS Region is required".to_string()))?;
-        let profile = trimmed_optional(values, "profile");
-        let access_key_id = trimmed_optional(values, "access_key_id");
-        ensure_single_credential_source(profile.as_deref(), access_key_id.as_deref())?;
-        let output_location = trimmed_optional(values, "output_location");
-        ensure_output_location(output_location.as_deref())?;
+        let text = |id: &str| values.get(id).cloned().unwrap_or_default();
+        let optional = |id: &str| values.get(id).cloned();
+
+        let config = profile_config(&DbConfig::Athena {
+            region: text("region"),
+            profile: optional("profile"),
+            access_key_id: optional("access_key_id"),
+            workgroup: text("workgroup"),
+            catalog: text("catalog"),
+            database: optional("database"),
+            output_location: optional("output_location"),
+        })?;
 
         Ok(DbConfig::Athena {
-            region,
-            profile,
-            access_key_id,
-            workgroup: trimmed_optional(values, "workgroup")
-                .unwrap_or_else(|| DEFAULT_WORKGROUP.to_string()),
-            catalog: trimmed_optional(values, "catalog")
-                .unwrap_or_else(|| DEFAULT_CATALOG.to_string()),
-            database: trimmed_optional(values, "database"),
-            output_location,
+            region: config.region,
+            profile: config.profile,
+            access_key_id: config.access_key_id,
+            workgroup: config.workgroup,
+            catalog: config.catalog,
+            database: config.database,
+            output_location: config.output_location,
         })
     }
 
@@ -281,14 +281,6 @@ impl DbDriver for AthenaDriver {
 
         probe_connection(&client, &config)
     }
-}
-
-fn trimmed_optional(values: &FormValues, id: &str) -> Option<String> {
-    values
-        .get(id)
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-        .map(ToString::to_string)
 }
 
 /// Read templates and visual `SELECT`s only. The data grid does not edit

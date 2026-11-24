@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use aws_sdk_athena::Client;
 use aws_sdk_athena::types::{
-    QueryExecution, QueryExecutionContext, QueryExecutionState, ResultConfiguration, ResultSet,
-    StatementType,
+    Datum, QueryExecution, QueryExecutionContext, QueryExecutionState, ResultConfiguration,
+    ResultSet, StatementType,
 };
 use dbflux_core::{ColumnMeta, DbError, QueryResult, Row};
 
@@ -17,7 +17,7 @@ use crate::client::{AthenaProfileConfig, runtime};
 use crate::error_formatter::{
     ATHENA_ERROR_FORMATTER, classify_execution_failure, classify_query_error,
 };
-use crate::types::{athena_type_to_column_kind, athena_value};
+use crate::types::{athena_type_to_column_kind, athena_value, base_type};
 
 const INITIAL_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const MAX_POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -54,6 +54,10 @@ impl RunningQueries {
 
     fn cancellations(&self) -> u64 {
         self.cancellations.load(Ordering::SeqCst)
+    }
+
+    fn cancelled_since(&self, cancellations: u64) -> bool {
+        self.cancellations() != cancellations
     }
 
     fn record_cancellation(&self) {
@@ -116,7 +120,7 @@ impl AthenaExecutor {
         let query_execution_id = self.start(sql, database)?;
         let _running = self.running.track(&query_execution_id);
 
-        if self.running.cancellations() != cancellations {
+        if self.running.cancelled_since(cancellations) {
             self.stop(&query_execution_id);
             return Err(DbError::Cancelled);
         }
@@ -124,7 +128,13 @@ impl AthenaExecutor {
         let execution = self.wait(&query_execution_id)?;
         let has_header_row = matches!(execution.statement_type(), Some(StatementType::Dml));
 
-        self.fetch(&query_execution_id, has_header_row, row_limit, started)
+        self.fetch(
+            &query_execution_id,
+            has_header_row,
+            row_limit,
+            cancellations,
+            started,
+        )
     }
 
     /// Asks Athena to stop every query this connection is waiting on.
@@ -135,15 +145,7 @@ impl AthenaExecutor {
     /// Stops one execution that this connection gives up on. A failure is
     /// logged: the caller already reports why it gave up.
     fn stop(&self, query_execution_id: &str) {
-        let stopped = runtime().block_on(
-            self.client
-                .stop_query_execution()
-                .query_execution_id(query_execution_id)
-                .send(),
-        );
-
-        if let Err(error) = stopped {
-            let error = ATHENA_ERROR_FORMATTER.format_service_error(&error, &self.config);
+        if let Err(error) = stop_execution(&self.client, &self.config, query_execution_id) {
             log::warn!("Athena failed to stop query {query_execution_id}: {error}");
         }
     }
@@ -240,11 +242,14 @@ impl AthenaExecutor {
         }
     }
 
+    /// Pages the result of a finished execution. A finished execution cannot
+    /// be stopped, so a cancel request ends the paging here.
     fn fetch(
         &self,
         query_execution_id: &str,
         has_header_row: bool,
         row_limit: Option<u32>,
+        cancellations: u64,
         started: Instant,
     ) -> Result<QueryResult, DbError> {
         let row_limit = row_limit.map(|limit| limit as usize);
@@ -256,6 +261,10 @@ impl AthenaExecutor {
         let mut first_page = true;
 
         loop {
+            if self.running.cancelled_since(cancellations) {
+                return Err(DbError::Cancelled);
+            }
+
             let mut request = self
                 .client
                 .get_query_results()
@@ -318,22 +327,31 @@ pub(crate) fn stop_queries(
     let mut first_error = None;
 
     for query_execution_id in running.snapshot() {
-        let stopped = runtime().block_on(
-            client
-                .stop_query_execution()
-                .query_execution_id(&query_execution_id)
-                .send(),
-        );
-
-        if let Err(error) = stopped {
-            let error =
-                classify_query_error(ATHENA_ERROR_FORMATTER.format_service_error(&error, config));
+        if let Err(error) = stop_execution(client, config, &query_execution_id) {
             log::warn!("Athena failed to stop query {query_execution_id}: {error}");
             first_error.get_or_insert(error);
         }
     }
 
     first_error.map_or(Ok(()), Err)
+}
+
+fn stop_execution(
+    client: &Client,
+    config: &AthenaProfileConfig,
+    query_execution_id: &str,
+) -> Result<(), DbError> {
+    runtime()
+        .block_on(
+            client
+                .stop_query_execution()
+                .query_execution_id(query_execution_id)
+                .send(),
+        )
+        .map(|_| ())
+        .map_err(|error| {
+            classify_query_error(ATHENA_ERROR_FORMATTER.format_service_error(&error, config))
+        })
 }
 
 fn failure_reason(execution: &QueryExecution) -> String {
@@ -380,21 +398,39 @@ fn starts_with_header_row(result_set: &ResultSet, columns: &[ColumnMeta]) -> boo
 }
 
 fn result_rows(result_set: &ResultSet, columns: &[ColumnMeta]) -> Vec<Row> {
+    let base_types: Vec<String> = columns
+        .iter()
+        .map(|column| base_type(&column.type_name))
+        .collect();
+
     result_set
         .rows()
         .iter()
         .map(|row| {
-            let cells = row.data();
-            columns
+            let cells = row_cells(row.data(), columns.len());
+            base_types
                 .iter()
                 .enumerate()
-                .map(|(index, column)| {
-                    let raw = cells.get(index).and_then(|cell| cell.var_char_value());
-                    athena_value(&column.type_name, raw)
+                .map(|(index, base_type)| {
+                    athena_value(base_type, cells.get(index).copied().flatten())
                 })
                 .collect()
         })
         .collect()
+}
+
+/// Utility statements (`DESCRIBE`, `SHOW PARTITIONS`) return a row as one
+/// tab-separated cell, whatever the number of declared columns.
+fn row_cells(data: &[Datum], column_count: usize) -> Vec<Option<&str>> {
+    if let [only] = data
+        && column_count > 1
+        && let Some(line) = only.var_char_value()
+        && line.contains('\t')
+    {
+        return line.split('\t').map(|cell| Some(cell.trim())).collect();
+    }
+
+    data.iter().map(|cell| cell.var_char_value()).collect()
 }
 
 #[cfg(test)]
@@ -505,13 +541,46 @@ mod tests {
     }
 
     #[test]
-    fn a_cancel_request_is_visible_to_a_query_that_is_still_starting() {
+    fn a_utility_row_in_one_tab_separated_cell_is_split_into_its_columns() {
+        let result_set = ResultSet::builder()
+            .result_set_metadata(
+                ResultSetMetadata::builder()
+                    .column_info(column("col_name", "string"))
+                    .column_info(column("data_type", "string"))
+                    .column_info(column("comment", "string"))
+                    .build(),
+            )
+            .rows(row(&[Some("id                  \tbigint              \t")]))
+            .rows(row(&[Some("# Partition Information")]))
+            .build();
+        let columns = result_columns(&result_set);
+
+        assert_eq!(
+            result_rows(&result_set, &columns),
+            vec![
+                vec![
+                    Value::Text("id".to_string()),
+                    Value::Text("bigint".to_string()),
+                    Value::Text(String::new()),
+                ],
+                vec![
+                    Value::Text("# Partition Information".to_string()),
+                    Value::Null,
+                    Value::Null,
+                ],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cancel_request_is_visible_to_a_query_that_started_before_it() {
         let running = RunningQueries::default();
         let before = running.cancellations();
+        assert!(!running.cancelled_since(before));
 
         running.clone().record_cancellation();
 
-        assert_ne!(running.cancellations(), before);
+        assert!(running.cancelled_since(before));
     }
 
     #[test]

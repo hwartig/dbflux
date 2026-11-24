@@ -69,20 +69,24 @@ impl AthenaErrorFormatter {
         formatted.with_detail(config.diagnostic_detail())
     }
 
+    /// Formats a transport failure from the text of its whole error chain.
     fn format_sdk_message(&self, message: &str, config: &AthenaProfileConfig) -> FormattedError {
         let lower = message.to_lowercase();
 
         let formatted = if lower.contains("credential") || lower.contains("token") {
-            FormattedError::new("AWS credentials were not found or are invalid.").with_hint(
+            FormattedError::new(format!(
+                "AWS credentials were not found or are invalid ({message})"
+            ))
+            .with_hint(
                 "Configure credentials via a static access key, an AWS profile, or SSO login.",
             )
-        } else if lower.contains("dispatch") {
-            FormattedError::new("AWS SDK dispatch failure (transient error).")
-                .with_hint("Try the operation again, or refresh AWS credentials if using SSO.")
-                .with_retriable(true)
         } else if lower.contains("timed out") || lower.contains("timeout") {
-            FormattedError::new("Connection to Athena timed out.")
+            FormattedError::new(format!("Connection to Athena timed out ({message})"))
                 .with_hint("Check network connectivity and the configured region.")
+                .with_retriable(true)
+        } else if lower.contains("dispatch") {
+            FormattedError::new(message.to_string())
+                .with_hint("Check network connectivity and the configured region, then retry.")
                 .with_retriable(true)
         } else {
             FormattedError::new(message.to_string())
@@ -99,14 +103,14 @@ impl AthenaErrorFormatter {
         config: &AthenaProfileConfig,
     ) -> FormattedError
     where
-        E: ProvideErrorMetadata,
+        E: ProvideErrorMetadata + std::error::Error + 'static,
     {
         if let Some(service_error) = error.as_service_error() {
             let message = service_error.message().unwrap_or("Athena service error");
             return self.format_from_code(service_error.code(), message, config);
         }
 
-        self.format_sdk_message(&error.to_string(), config)
+        self.format_sdk_message(&error_chain(error), config)
     }
 
     /// Formats the reason a query execution ended in the `FAILED` state.
@@ -127,6 +131,24 @@ impl AthenaErrorFormatter {
 
         formatted
     }
+}
+
+/// Joins an error with its sources. `SdkError` itself says only
+/// `dispatch failure`; the missing credentials, DNS or TLS cause is a source.
+fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    const MAX_SOURCE_DEPTH: usize = 16;
+
+    let mut parts = vec![error.to_string()];
+    let mut source = error.source();
+
+    while let Some(cause) = source
+        && parts.len() <= MAX_SOURCE_DEPTH
+    {
+        parts.push(cause.to_string());
+        source = cause.source();
+    }
+
+    parts.join(": ")
 }
 
 fn mentions_workgroup(message: &str) -> bool {
@@ -287,6 +309,62 @@ mod tests {
                 .unwrap_or_default()
                 .contains("Query Result Location")
         );
+    }
+
+    #[derive(Debug)]
+    struct Layered(&'static str, Option<Box<Layered>>);
+
+    impl std::fmt::Display for Layered {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str(self.0)
+        }
+    }
+
+    impl std::error::Error for Layered {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.1
+                .as_deref()
+                .map(|cause| cause as &(dyn std::error::Error + 'static))
+        }
+    }
+
+    #[test]
+    fn error_chain_joins_an_error_with_its_sources() {
+        let error = Layered(
+            "dispatch failure",
+            Some(Box::new(Layered(
+                "other",
+                Some(Box::new(Layered("failed to load credentials", None))),
+            ))),
+        );
+
+        assert_eq!(
+            error_chain(&error),
+            "dispatch failure: other: failed to load credentials"
+        );
+    }
+
+    #[test]
+    fn a_dispatch_failure_caused_by_credentials_is_not_transient() {
+        let formatted = ATHENA_ERROR_FORMATTER.format_sdk_message(
+            "dispatch failure: other: failed to load credentials",
+            &config(),
+        );
+
+        assert!(formatted.message.contains("AWS credentials"));
+        assert!(formatted.message.contains("failed to load credentials"));
+        assert!(!formatted.retriable);
+    }
+
+    #[test]
+    fn a_dispatch_failure_keeps_its_network_cause_and_is_retriable() {
+        let formatted = ATHENA_ERROR_FORMATTER.format_sdk_message(
+            "dispatch failure: io error: dns error: failed to lookup address information",
+            &config(),
+        );
+
+        assert!(formatted.message.contains("dns error"));
+        assert!(formatted.retriable);
     }
 
     #[test]

@@ -44,11 +44,16 @@ the Athena API and browses the catalog without running queries.
 - No data grid editing: `INSERT`, `UPDATE` and `DELETE` capabilities are not
   declared. Iceberg writes must be typed in the editor.
 - No database-enforced read-only execution. A request that requires it is
-  refused before it runs.
+  refused before it runs, so editor auto-refresh falls back to manual refresh.
 - No statement timeout and no query parameters.
 - Each query is billed by Athena for the data it scans. A row limit bounds the
   rows DBFlux keeps, not the data the query scans.
 - Table browsing with a page offset runs a new query per page.
+- No row totals: `count_table` is refused, because Athena bills a `COUNT(*)`
+  for the data it scans. The data grid pages without a total and the MCP
+  count tool reports the refusal. Run `SELECT COUNT(*)` in the editor.
+- A cancel during result paging stops the paging; the finished query is
+  already billed.
 - `array`, `map`, `row` and `varbinary` values are shown as the text Athena
   returns. A `timestamp with time zone` outside UTC is shown as text.
 - Columns are reported as nullable; the catalog has no nullability or keys.

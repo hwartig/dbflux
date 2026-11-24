@@ -43,7 +43,7 @@ fn trimmed_option(value: &Option<String>) -> Option<String> {
 
 /// A profile and static keys are alternative credential sources; accepting
 /// both would silently ignore one of them.
-pub(crate) fn ensure_single_credential_source(
+fn ensure_single_credential_source(
     profile: Option<&str>,
     access_key_id: Option<&str>,
 ) -> Result<(), DbError> {
@@ -56,7 +56,7 @@ pub(crate) fn ensure_single_credential_source(
     Ok(())
 }
 
-pub(crate) fn ensure_output_location(output_location: Option<&str>) -> Result<(), DbError> {
+fn ensure_output_location(output_location: Option<&str>) -> Result<(), DbError> {
     match output_location {
         Some(location) if !location.starts_with("s3://") => Err(DbError::InvalidProfile(
             "Query Result Location must be an s3:// URI, for example s3://my-bucket/athena-results/".to_string(),

@@ -26,14 +26,15 @@ pub fn athena_type_to_column_kind(type_name: &str) -> ColumnKind {
     }
 }
 
-/// Converts one result cell. A cell that does not parse as its declared type
-/// stays text, so no value is dropped.
-pub fn athena_value(type_name: &str, raw: Option<&str>) -> Value {
+/// Converts one result cell of a column whose [`base_type`] is `base_type`.
+/// A cell that does not parse as its declared type stays text, so no value is
+/// dropped.
+pub fn athena_value(base_type: &str, raw: Option<&str>) -> Value {
     let Some(raw) = raw else {
         return Value::Null;
     };
 
-    let parsed = match base_type(type_name).as_str() {
+    let parsed = match base_type {
         "boolean" => raw.parse::<bool>().ok().map(Value::Bool),
         "tinyint" | "smallint" | "int" | "integer" | "bigint" => {
             raw.parse::<i64>().ok().map(Value::Int)
