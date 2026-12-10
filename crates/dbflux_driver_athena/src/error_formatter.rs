@@ -179,6 +179,9 @@ pub(crate) fn classify_query_error(formatted: FormattedError) -> DbError {
         Some("ResourceNotFoundException" | "MetadataException") => {
             DbError::ObjectNotFound(formatted)
         }
+        Some("InvalidRequestException") if is_syntax_error(&formatted.message.to_uppercase()) => {
+            DbError::SyntaxError(formatted)
+        }
         _ => DbError::QueryFailed(formatted),
     }
 }
@@ -188,7 +191,7 @@ pub(crate) fn classify_query_error(formatted: FormattedError) -> DbError {
 pub(crate) fn classify_execution_failure(formatted: FormattedError) -> DbError {
     let reason = formatted.message.to_uppercase();
 
-    if reason.contains("SYNTAX_ERROR") || reason.contains("MISMATCHED INPUT") {
+    if is_syntax_error(&reason) {
         if is_missing_object(&reason) {
             return DbError::ObjectNotFound(formatted);
         }
@@ -209,6 +212,15 @@ pub(crate) fn classify_execution_failure(formatted: FormattedError) -> DbError {
     }
 
     DbError::QueryFailed(formatted)
+}
+
+/// Parser text in an uppercased message. Athena rejects a statement it cannot
+/// parse at submit, and reports the engine's `SYNTAX_ERROR` on the execution.
+fn is_syntax_error(reason: &str) -> bool {
+    reason.contains("SYNTAX_ERROR")
+        || reason.contains("MISMATCHED INPUT")
+        || reason.contains("EXTRANEOUS INPUT")
+        || reason.contains("NO VIABLE ALTERNATIVE")
 }
 
 /// Athena reports a missing table, schema or column as a `SYNTAX_ERROR`.
@@ -372,6 +384,26 @@ mod tests {
         assert!(matches!(
             failure("SYNTAX_ERROR: line 1:8: mismatched input 'FORM'"),
             DbError::SyntaxError(_)
+        ));
+    }
+
+    #[test]
+    fn a_statement_rejected_at_submit_by_the_parser_is_a_syntax_error() {
+        let rejected = |message: &str| {
+            classify_query_error(ATHENA_ERROR_FORMATTER.format_from_code(
+                Some("InvalidRequestException"),
+                message,
+                &config(),
+            ))
+        };
+
+        assert!(matches!(
+            rejected("line 1:1: mismatched input 'SELEC'. Expecting: 'SELECT'"),
+            DbError::SyntaxError(_)
+        ));
+        assert!(matches!(
+            rejected("WorkGroup analytics is not found"),
+            DbError::QueryFailed(_)
         ));
     }
 

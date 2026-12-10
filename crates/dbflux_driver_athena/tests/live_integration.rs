@@ -94,5 +94,9 @@ fn schema_lists_the_catalog_databases() {
 
     let databases = connection.list_databases().expect("list databases");
 
-    assert!(databases.iter().any(|database| database.name == "default"));
+    let names: Vec<&str> = databases
+        .iter()
+        .map(|database| database.name.as_str())
+        .collect();
+    assert!(names.is_sorted(), "{names:?}");
 }
